@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math/big"
@@ -389,6 +390,62 @@ func TestStatementRegistry_VerifyUsage(t *testing.T) {
 	}
 }
 
+func TestStatementRegistry_VerifyUsage_ErrorBranches(t *testing.T) {
+	tests := []struct {
+		name       string
+		operator   string
+		fixture    string
+		wantWrong  bool
+		wantString string
+	}{
+		{
+			name:       "invalid operator address",
+			operator:   "",
+			wantString: "statement_registry: verify_usage:",
+		},
+		{
+			name:       "simulate call error",
+			operator:   registryOperator,
+			fixture:    "registry_verify_usage_error",
+			wantString: "statement_registry: verify_usage:",
+		},
+		{
+			name:       "decode result error",
+			operator:   registryOperator,
+			fixture:    "registry_verify_usage_bool_err",
+			wantWrong:  true,
+			wantString: "statement_registry: verify_usage: decode result:",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var registry *StatementRegistry
+			if tt.fixture == "" {
+				registry = NewStatementRegistry(NewClient("http://127.0.0.1:1", nil), realRegistryContractID, "")
+			} else {
+				srv := singleFixtureServer(t, tt.fixture)
+				registry = NewStatementRegistry(NewClient(srv.URL, nil), realRegistryContractID, "")
+			}
+
+			usageRoot := sha256.Sum256([]byte("registry-capture-usage-root"))
+			_, err := registry.VerifyUsage(context.Background(), tt.operator, 3, usageRoot, nil)
+			if err == nil {
+				t.Fatal("VerifyUsage returned nil error, want error")
+			}
+			if !strings.Contains(err.Error(), tt.wantString) {
+				t.Errorf("error = %q, want substring %q", err, tt.wantString)
+			}
+			if tt.wantWrong {
+				var wrongType *ErrWrongScValType
+				if !errors.As(err, &wrongType) {
+					t.Errorf("error = %v, want *ErrWrongScValType", err)
+				}
+			}
+		})
+	}
+}
+
 func TestStatementRegistry_OpenDispute(t *testing.T) {
 	srv := sequencedFixtureServer(t, map[string][]string{
 		"getLedgerEntries":    {"registry_open_dispute_getledgerentries"},
@@ -438,6 +495,40 @@ func TestStatementRegistry_GetDispute(t *testing.T) {
 	}
 }
 
+func TestResolveDisputeArgs_ErrorBranches(t *testing.T) {
+	tests := []struct {
+		name       string
+		operator   string
+		amount     *big.Int
+		wantString string
+	}{
+		{
+			name:       "invalid operator address",
+			operator:   "",
+			amount:     big.NewInt(300),
+			wantString: "statement_registry: resolve_dispute args:",
+		},
+		{
+			name:       "amount outside i128",
+			operator:   registryOperator,
+			amount:     new(big.Int).Lsh(big.NewInt(1), 128),
+			wantString: "statement_registry: resolve_dispute args: amount_credited:",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := ResolveDisputeArgs(tt.operator, 3, sha256.Sum256([]byte("test")), tt.amount)
+			if err == nil {
+				t.Fatal("ResolveDisputeArgs returned nil error, want error")
+			}
+			if !strings.Contains(err.Error(), tt.wantString) {
+				t.Errorf("error = %q, want substring %q", err, tt.wantString)
+			}
+		})
+	}
+}
+
 // TestStatementRegistry_ResolveDispute is the dual-authorization case §4
 // calls out explicitly. It replays the exact live-captured flow: two
 // simulateTransaction passes (the second re-simulates with the consumer's
@@ -461,6 +552,7 @@ func TestStatementRegistry_ResolveDispute(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse operator signer: %v", err)
 	}
+
 	csSigner, err := keypair.ParseFull(registryConsumerSeed)
 	if err != nil {
 		t.Fatalf("parse consumer signer: %v", err)
@@ -488,6 +580,63 @@ func TestStatementRegistry_ResolveDispute(t *testing.T) {
 	}
 	if hash == "" {
 		t.Error("hash should not be empty")
+	}
+}
+
+func TestStatementRegistry_ResolveDispute_ErrorBranches(t *testing.T) {
+	tests := []struct {
+		name       string
+		amount     *big.Int
+		fixture    string
+		wantString string
+	}{
+		{
+			name:       "invalid amount",
+			amount:     new(big.Int).Lsh(big.NewInt(1), 128),
+			wantString: "statement_registry: resolve_dispute:",
+		},
+		{
+			name:       "invoke error",
+			amount:     big.NewInt(300),
+			fixture:    "registry_resolve_dispute_error",
+			wantString: "statement_registry: resolve_dispute:",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var registry *StatementRegistry
+			if tt.fixture == "" {
+				registry = NewStatementRegistry(NewClient("http://127.0.0.1:1", nil), realRegistryContractID, "Test SDF Network ; September 2015")
+			} else {
+				srv := sequencedFixtureServer(t, map[string][]string{
+					"getLedgerEntries": {"registry_resolve_dispute_getledgerentries"},
+					"simulateTransaction": {
+						tt.fixture,
+					},
+				})
+				registry = NewStatementRegistry(NewClient(srv.URL, nil), realRegistryContractID, "Test SDF Network ; September 2015")
+			}
+
+			signer, err := keypair.ParseFull(registryOperatorSeed)
+			if err != nil {
+				t.Fatalf("parse signer: %v", err)
+			}
+			_, err = registry.ResolveDispute(
+				context.Background(),
+				signer,
+				3,
+				sha256.Sum256([]byte("test")),
+				tt.amount,
+				xdr.SorobanAuthorizationEntry{},
+			)
+			if err == nil {
+				t.Fatal("ResolveDispute returned nil error, want error")
+			}
+			if !strings.Contains(err.Error(), tt.wantString) {
+				t.Errorf("error = %q, want substring %q", err, tt.wantString)
+			}
+		})
 	}
 }
 
