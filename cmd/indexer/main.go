@@ -52,31 +52,73 @@ func main() {
 // signal-derived one internally — see cmd/collector's identical pattern
 // and its own doc comment for why.
 func run(ctx context.Context) error {
-	cfg, err := config.LoadEnv()
+	return runWithDeps(ctx, defaultRunDeps())
+}
+
+type runDeps struct {
+	loadConfig     func() (*config.Config, error)
+	newPool        func(context.Context, string) (*pgxpool.Pool, error)
+	closePool      func(*pgxpool.Pool)
+	migrations     func() ([]store.Migration, error)
+	migrate        func(context.Context, *pgxpool.Pool, []store.Migration) ([]store.Migration, error)
+	newIngestor    func(indexer.Config) (*indexer.Ingestor, error)
+	newHTTPServer  func(string, http.Handler, httpserver.Timeouts) (*http.Server, error)
+	runIngestor    func(*indexer.Ingestor, context.Context, time.Duration)
+	listenAndServe func(*http.Server) error
+	shutdown       func(*http.Server, context.Context) error
+}
+
+func defaultRunDeps() runDeps {
+	return runDeps{
+		loadConfig: config.LoadEnv,
+		newPool:    pgxpool.New,
+		closePool: func(pool *pgxpool.Pool) {
+			pool.Close()
+		},
+		migrations: store.Migrations,
+		migrate:    store.Migrate,
+		newIngestor: func(cfg indexer.Config) (*indexer.Ingestor, error) {
+			return indexer.New(cfg)
+		},
+		newHTTPServer: httpserver.New,
+		runIngestor: func(ix *indexer.Ingestor, ctx context.Context, tick time.Duration) {
+			ix.Run(ctx, tick)
+		},
+		listenAndServe: func(server *http.Server) error {
+			return server.ListenAndServe()
+		},
+		shutdown: func(server *http.Server, ctx context.Context) error {
+			return server.Shutdown(ctx)
+		},
+	}
+}
+
+func runWithDeps(ctx context.Context, deps runDeps) error {
+	cfg, err := deps.loadConfig()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
 	slog.SetLogLoggerLevel(cfg.LogLevel)
 	slog.Info("indexer: starting", "config", cfg)
 
-	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	pool, err := deps.newPool(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return fmt.Errorf("connect to database: %w", err)
 	}
-	defer pool.Close()
+	defer deps.closePool(pool)
 
-	migrations, err := store.Migrations()
+	migrations, err := deps.migrations()
 	if err != nil {
 		return fmt.Errorf("load migrations: %w", err)
 	}
-	applied, err := store.Migrate(ctx, pool, migrations)
+	applied, err := deps.migrate(ctx, pool, migrations)
 	if err != nil {
 		return fmt.Errorf("apply migrations: %w", err)
 	}
 	slog.Info("indexer: migrations applied", "count", len(applied))
 
 	stellarClient := stellar.NewClient(cfg.StellarRPCURL, nil)
-	ix, err := indexer.New(indexer.Config{
+	ix, err := deps.newIngestor(indexer.Config{
 		Client:              stellarClient,
 		Pool:                pool,
 		PriceBookID:         cfg.PriceBookID,
@@ -106,7 +148,7 @@ func run(ctx context.Context) error {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
-	srv, err := httpserver.New(cfg.IndexerAddr, mux, httpserver.Timeouts{
+	srv, err := deps.newHTTPServer(cfg.IndexerAddr, mux, httpserver.Timeouts{
 		ReadHeader: cfg.HTTPReadHeaderTimeout,
 		Read:       cfg.HTTPReadTimeout,
 		Write:      cfg.HTTPWriteTimeout,
@@ -121,14 +163,14 @@ func run(ctx context.Context) error {
 	go func() {
 		defer wg.Done()
 		slog.Info("indexer: ingestion loop starting", "tick", cfg.IndexerTick)
-		ix.Run(ctx, cfg.IndexerTick)
+		deps.runIngestor(ix, ctx, cfg.IndexerTick)
 		slog.Info("indexer: ingestion loop stopped")
 	}()
 
 	errCh := make(chan error, 1)
 	go func() {
 		slog.Info("indexer: health server listening", "addr", cfg.IndexerAddr)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := deps.listenAndServe(srv); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- fmt.Errorf("http server: %w", err)
 		}
 	}()
@@ -138,7 +180,7 @@ func run(ctx context.Context) error {
 		slog.Info("indexer: shutting down")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		shutdownErr := srv.Shutdown(shutdownCtx)
+		shutdownErr := deps.shutdown(srv, shutdownCtx)
 		wg.Wait() // Ingestor.Run itself returns as soon as ctx is done
 		return shutdownErr
 	case err := <-errCh:

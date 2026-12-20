@@ -2,11 +2,19 @@ package main
 
 import (
 	"context"
-	"net"
+	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Tallybook-Org/tallybook/internal/config"
+	"github.com/Tallybook-Org/tallybook/internal/httpserver"
+	"github.com/Tallybook-Org/tallybook/internal/indexer"
+	"github.com/Tallybook-Org/tallybook/internal/store"
 )
 
 // setSmokeTestEnv sets a complete, valid environment for run() using
@@ -40,13 +48,175 @@ func setSmokeTestEnv(t *testing.T) {
 	}
 }
 
-func pingPostgresOrSkip(t *testing.T) {
-	t.Helper()
-	conn, err := net.DialTimeout("tcp", "localhost:5433", 3*time.Second)
-	if err != nil {
-		t.Skipf("skipping: cannot reach local postgres (is `docker compose up -d` running?): %v", err)
+func testRunConfig() *config.Config {
+	return &config.Config{
+		DatabaseURL:                   "postgres://tallybook:tallybook@localhost:5433/tallybook",
+		LogLevel:                      slog.LevelInfo,
+		IndexerAddr:                   healthAddrDefault,
+		IndexerTick:                   time.Minute,
+		HTTPReadHeaderTimeout:         5 * time.Second,
+		HTTPReadTimeout:               2 * time.Minute,
+		HTTPWriteTimeout:              5 * time.Minute,
+		HTTPIdleTimeout:               2 * time.Minute,
+		IndexerMaxConsecutiveFailures: 3,
+		PriceBookID:                   "CB2IEP4SQ2GC5747HFHNMXEYWEULC5Z5TTTLET2QA4CAA5SYCWAXFKAW",
+		StatementRegistryID:           "CB75TTWGP3TLKEDGA2WOLEVCNKLUX6X5KS47GMWGBHUAVES7J55LY25M",
+		OperatorAddress:               "GDOLCHAOYP63BEHGAUJJS5IVQNUXLPBWCHO2HZRBTZRU52XBMW2TRJLM",
+		IndexerStartLedger:            4590000,
 	}
-	conn.Close()
+}
+
+func testRunDeps(cfg *config.Config) runDeps {
+	return runDeps{
+		loadConfig: func() (*config.Config, error) {
+			return cfg, nil
+		},
+		newPool: func(context.Context, string) (*pgxpool.Pool, error) {
+			return nil, nil
+		},
+		closePool: func(*pgxpool.Pool) {},
+		migrations: func() ([]store.Migration, error) {
+			return nil, nil
+		},
+		migrate: func(context.Context, *pgxpool.Pool, []store.Migration) ([]store.Migration, error) {
+			return nil, nil
+		},
+		newIngestor: func(indexer.Config) (*indexer.Ingestor, error) {
+			return &indexer.Ingestor{}, nil
+		},
+		newHTTPServer: func(string, http.Handler, httpserver.Timeouts) (*http.Server, error) {
+			return &http.Server{}, nil
+		},
+		runIngestor: func(*indexer.Ingestor, context.Context, time.Duration) {},
+		listenAndServe: func(*http.Server) error {
+			return nil
+		},
+		shutdown: func(*http.Server, context.Context) error {
+			return nil
+		},
+	}
+}
+
+func TestRunWithDeps_ErrorBranches(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(*runDeps, error)
+		cancel  bool
+		wantErr bool
+	}{
+		{
+			name: "load config",
+			mutate: func(deps *runDeps, sentinel error) {
+				deps.loadConfig = func() (*config.Config, error) {
+					return nil, sentinel
+				}
+			},
+			wantErr: true,
+		},
+		{
+			name: "connect to database",
+			mutate: func(deps *runDeps, sentinel error) {
+				deps.newPool = func(context.Context, string) (*pgxpool.Pool, error) {
+					return nil, sentinel
+				}
+			},
+			wantErr: true,
+		},
+		{
+			name: "load migrations",
+			mutate: func(deps *runDeps, sentinel error) {
+				deps.migrations = func() ([]store.Migration, error) {
+					return nil, sentinel
+				}
+			},
+			wantErr: true,
+		},
+		{
+			name: "apply migrations",
+			mutate: func(deps *runDeps, sentinel error) {
+				deps.migrate = func(context.Context, *pgxpool.Pool, []store.Migration) ([]store.Migration, error) {
+					return nil, sentinel
+				}
+			},
+			wantErr: true,
+		},
+		{
+			name: "construct ingestor",
+			mutate: func(deps *runDeps, sentinel error) {
+				deps.newIngestor = func(indexer.Config) (*indexer.Ingestor, error) {
+					return nil, sentinel
+				}
+			},
+			wantErr: true,
+		},
+		{
+			name: "construct HTTP server",
+			mutate: func(deps *runDeps, sentinel error) {
+				deps.newHTTPServer = func(string, http.Handler, httpserver.Timeouts) (*http.Server, error) {
+					return nil, sentinel
+				}
+			},
+			wantErr: true,
+		},
+		{
+			name: "listen",
+			mutate: func(deps *runDeps, sentinel error) {
+				deps.listenAndServe = func(*http.Server) error {
+					return sentinel
+				}
+			},
+			wantErr: true,
+		},
+		{
+			name: "shutdown",
+			mutate: func(deps *runDeps, sentinel error) {
+				deps.shutdown = func(*http.Server, context.Context) error {
+					return sentinel
+				}
+			},
+			cancel:  true,
+			wantErr: true,
+		},
+		{
+			name: "cancel",
+			mutate: func(deps *runDeps, _ error) {
+				deps.listenAndServe = func(*http.Server) error {
+					return http.ErrServerClosed
+				}
+			},
+			cancel: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := testRunConfig()
+			deps := testRunDeps(cfg)
+			wantErr := errors.New(tt.name)
+			tt.mutate(&deps, wantErr)
+
+			ctx := context.Background()
+			if tt.cancel {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+
+			err := runWithDeps(ctx, deps)
+			if !tt.wantErr {
+				if err != nil {
+					t.Fatalf("runWithDeps returned unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("runWithDeps returned nil error, want error")
+			}
+			if !errors.Is(err, wantErr) {
+				t.Errorf("error = %v, want errors.Is(..., %v)", err, wantErr)
+			}
+		})
+	}
 }
 
 // TestRun_StartsAndStaysUpUntilCancelled is the smoke test: run() against
@@ -57,7 +227,6 @@ func pingPostgresOrSkip(t *testing.T) {
 // getEvents call never happens during it and no live network round trip
 // is required for the test to pass.
 func TestRun_StartsAndStaysUpUntilCancelled(t *testing.T) {
-	pingPostgresOrSkip(t)
 	setSmokeTestEnv(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
