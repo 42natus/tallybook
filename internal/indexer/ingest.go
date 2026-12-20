@@ -221,12 +221,12 @@ func topicsB64(sequences [][]string) ([][]string, error) {
 // price_book (by ID), statement_registry (by ID, three topic sequences
 // OR'd together), and one-way-channel (by topic only — see the package
 // doc comment for why no contract ID restriction is possible here).
-func (ix *Ingestor) filters() ([]stellar.EventFilter, error) {
-	priceBookTopics, err := topicsB64([][]string{{stellar.TopicPriceBook, stellar.TopicPublish}})
+func (ix *Ingestor) filters(encodeTopics func([][]string) ([][]string, error)) ([]stellar.EventFilter, error) {
+	priceBookTopics, err := encodeTopics([][]string{{stellar.TopicPriceBook, stellar.TopicPublish}})
 	if err != nil {
 		return nil, err
 	}
-	statementTopics, err := topicsB64([][]string{
+	statementTopics, err := encodeTopics([][]string{
 		{stellar.TopicStatement, stellar.TopicAnchor},
 		{stellar.TopicStatement, stellar.TopicDispute},
 		{stellar.TopicStatement, stellar.TopicResolve},
@@ -234,7 +234,7 @@ func (ix *Ingestor) filters() ([]stellar.EventFilter, error) {
 	if err != nil {
 		return nil, err
 	}
-	channelTopics, err := topicsB64([][]string{
+	channelTopics, err := encodeTopics([][]string{
 		{stellar.TopicOpen}, {stellar.TopicClose}, {stellar.TopicWithdraw}, {stellar.TopicRefund},
 	})
 	if err != nil {
@@ -345,7 +345,7 @@ func (ix *Ingestor) tick(ctx context.Context, cursorAdvanced *bool, cursorLedger
 	}
 	*cursorLedger = ledger
 
-	filters, err := ix.filters()
+	filters, err := ix.filters(topicsB64)
 	if err != nil {
 		return 0, err
 	}
