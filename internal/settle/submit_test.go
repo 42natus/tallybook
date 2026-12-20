@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -157,6 +158,181 @@ func TestSubmit_InvalidCommitmentIsTreatedAsNotFound(t *testing.T) {
 	}
 	if len(fake.calls) != 0 {
 		t.Error("Settle was called despite the only commitment being invalid")
+	}
+}
+
+func TestRecordOrFindIntent_ErrorPaths(t *testing.T) {
+	tests := []struct {
+		name       string
+		setup      func(*testing.T, *pgxpool.Pool)
+		channel    string
+		amount     *big.Int
+		wantErrIs  error
+		wantErrMsg string
+	}{
+		{
+			name:       "nil amount",
+			amount:     nil,
+			wantErrMsg: "amount is nil",
+		},
+		{
+			name: "find query error",
+			setup: func(_ *testing.T, pool *pgxpool.Pool) {
+				pool.Close()
+			},
+			channel:    testChannel,
+			amount:     big.NewInt(5000),
+			wantErrMsg: "find settlement",
+		},
+		{
+			name:      "no valid commitment",
+			channel:   testChannel,
+			amount:    big.NewInt(5000),
+			wantErrIs: ErrCommitmentNotFound,
+		},
+		{
+			name: "signature lookup query error",
+			setup: func(t *testing.T, pool *pgxpool.Pool) {
+				if _, err := pool.Exec(context.Background(), `DROP TABLE commitments`); err != nil {
+					t.Fatalf("drop commitments: %v", err)
+				}
+			},
+			channel:    testChannel,
+			amount:     big.NewInt(5000),
+			wantErrMsg: "lookup commitment signature",
+		},
+		{
+			name: "invalid signature length",
+			setup: func(t *testing.T, pool *pgxpool.Pool) {
+				insertTestChannel(t, pool, testChannel, "open", 0, nil, nil)
+				if _, err := pool.Exec(context.Background(), `
+					INSERT INTO commitments (channel, cumulative_amount, signature, signer_key, received_at, verified_at, valid)
+					VALUES ($1, $2, $3, $4, now(), now(), true)`,
+					testChannel, int64(5000), []byte{1}, make([]byte, 32),
+				); err != nil {
+					t.Fatalf("insert malformed signature: %v", err)
+				}
+			},
+			channel:   testChannel,
+			amount:    big.NewInt(5000),
+			wantErrIs: ErrInvalidSignatureLength,
+		},
+		{
+			name: "intent insert error",
+			setup: func(t *testing.T, pool *pgxpool.Pool) {
+				insertValidCommitmentForSettle(t, pool, "missing-channel", 5000)
+			},
+			channel:    "missing-channel",
+			amount:     big.NewInt(5000),
+			wantErrMsg: "record intent",
+		},
+		{
+			name: "conflicted insert has no row on reread",
+			setup: func(t *testing.T, pool *pgxpool.Pool) {
+				insertTestChannel(t, pool, testChannel, "open", 0, nil, nil)
+				insertValidCommitmentForSettle(t, pool, testChannel, 5000)
+				if _, err := pool.Exec(context.Background(), `
+					CREATE FUNCTION suppress_settlement_intent() RETURNS trigger
+					LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$`); err != nil {
+					t.Fatalf("create suppressing function: %v", err)
+				}
+				if _, err := pool.Exec(context.Background(), `
+					CREATE TRIGGER suppress_settlement_intent
+					BEFORE INSERT ON settlements FOR EACH ROW
+					EXECUTE FUNCTION suppress_settlement_intent()`); err != nil {
+					t.Fatalf("create suppressing trigger: %v", err)
+				}
+			},
+			channel:    testChannel,
+			amount:     big.NewInt(5000),
+			wantErrMsg: "insert conflicted but no row found on re-read",
+		},
+		{
+			name: "conflicted insert reread query error",
+			setup: func(t *testing.T, pool *pgxpool.Pool) {
+				insertTestChannel(t, pool, testChannel, "open", 0, nil, nil)
+				insertValidCommitmentForSettle(t, pool, testChannel, 5000)
+				if _, err := pool.Exec(context.Background(), `
+					CREATE FUNCTION fail_settlement_reread() RETURNS trigger
+					LANGUAGE plpgsql AS $$
+					BEGIN
+						PERFORM set_config('search_path', 'pg_temp', false);
+						RETURN NULL;
+					END $$`); err != nil {
+					t.Fatalf("create reread-error function: %v", err)
+				}
+				if _, err := pool.Exec(context.Background(), `
+					CREATE TRIGGER fail_settlement_reread
+					BEFORE INSERT ON settlements FOR EACH ROW
+					EXECUTE FUNCTION fail_settlement_reread()`); err != nil {
+					t.Fatalf("create reread-error trigger: %v", err)
+				}
+			},
+			channel:    testChannel,
+			amount:     big.NewInt(5000),
+			wantErrMsg: "find settlement",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var pool *pgxpool.Pool
+			if tt.name != "nil amount" {
+				pool = testSettlePool(t)
+				if tt.setup != nil {
+					tt.setup(t, pool)
+				}
+			}
+
+			var submitter *Submitter
+			if pool != nil {
+				submitter = NewSubmitter(pool)
+			}
+			_, _, _, err := submitter.recordOrFindIntent(context.Background(), tt.channel, tt.amount)
+			if err == nil {
+				t.Fatal("recordOrFindIntent returned nil error")
+			}
+			if tt.wantErrIs != nil && !errors.Is(err, tt.wantErrIs) {
+				t.Errorf("error = %v, want errors.Is(_, %v)", err, tt.wantErrIs)
+			}
+			if tt.wantErrMsg != "" && !strings.Contains(err.Error(), tt.wantErrMsg) {
+				t.Errorf("error = %v, want it to contain %q", err, tt.wantErrMsg)
+			}
+		})
+	}
+}
+
+func TestRecordOrFindIntent_RaceReturnsExistingIntent(t *testing.T) {
+	pool := testSettlePool(t)
+	insertTestChannel(t, pool, testChannel, "open", 0, nil, nil)
+	insertValidCommitmentForSettle(t, pool, testChannel, 5000)
+	if _, err := pool.Exec(context.Background(), `
+		CREATE FUNCTION race_settlement_intent() RETURNS trigger
+		LANGUAGE plpgsql AS $$
+		BEGIN
+			IF current_setting('tallybook.test_settlement_inserted', true) = 'yes' THEN
+				RETURN NEW;
+			END IF;
+			PERFORM set_config('tallybook.test_settlement_inserted', 'yes', true);
+			INSERT INTO settlements (channel, cumulative_amount, status)
+			VALUES (NEW.channel, NEW.cumulative_amount, 'submitting');
+			RETURN NULL;
+		END $$`); err != nil {
+		t.Fatalf("create race function: %v", err)
+	}
+	if _, err := pool.Exec(context.Background(), `
+		CREATE TRIGGER race_settlement_intent
+		BEFORE INSERT ON settlements FOR EACH ROW
+		EXECUTE FUNCTION race_settlement_intent()`); err != nil {
+		t.Fatalf("create race trigger: %v", err)
+	}
+
+	rec, _, resolved, err := NewSubmitter(pool).recordOrFindIntent(context.Background(), testChannel, big.NewInt(5000))
+	if err != nil {
+		t.Fatalf("recordOrFindIntent returned unexpected error: %v", err)
+	}
+	if !resolved || rec == nil || rec.Status != "submitting" {
+		t.Fatalf("record = %+v, resolved = %v, want existing submitting intent", rec, resolved)
 	}
 }
 

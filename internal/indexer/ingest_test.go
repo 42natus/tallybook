@@ -187,6 +187,42 @@ func TestNew_Validation(t *testing.T) {
 	}
 }
 
+func TestIngestor_Filters_PropagatesTopicEncodingErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		failAt  int
+		wantErr error
+	}{
+		{name: "price book topics", failAt: 1, wantErr: errors.New("price book encoding failed")},
+		{name: "statement topics", failAt: 2, wantErr: errors.New("statement encoding failed")},
+		{name: "channel topics", failAt: 3, wantErr: errors.New("channel encoding failed")},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			ix := &Ingestor{priceBookID: testPriceBookID, statementRegistryID: testRegistryID}
+			filters, err := ix.filters(func(sequences [][]string) ([][]string, error) {
+				calls++
+				if calls == tt.failAt {
+					return nil, tt.wantErr
+				}
+				return make([][]string, len(sequences)), nil
+			})
+
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("filters error = %v, want %v", err, tt.wantErr)
+			}
+			if filters != nil {
+				t.Errorf("filters = %v, want nil on encoding failure", filters)
+			}
+			if calls != tt.failAt {
+				t.Errorf("topic encoder called %d times, want %d", calls, tt.failAt)
+			}
+		})
+	}
+}
+
 // ExampleNew shows both halves of New's contract. Per its doc comment,
 // New validates cfg once at startup: a complete Config is accepted as-is,
 // and a malformed one is rejected with an error wrapping ErrInvalidConfig,
