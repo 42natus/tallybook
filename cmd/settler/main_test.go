@@ -2,12 +2,95 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Tallybook-Org/tallybook/internal/stellar"
 )
+
+// ledgerSourceWithClient creates a ledgerSource for testing CurrentLedger.
+// The client's GetLatestLedger behavior is determined by the test.
+func ledgerSourceWithClient(c *stellar.Client) ledgerSource {
+	return ledgerSource{client: c}
+}
+
+// TestCurrentLedger_ViaSucceedingClient tests the success path of CurrentLedger
+// by using a real *stellar.Client with an httptest.NewServer fixture that
+// returns a valid getLatestLedger response. No live RPC node is needed.
+func TestCurrentLedger_ViaSucceedingClient(t *testing.T) {
+	ctx := context.Background()
+
+	// Start an httptest server that serves a valid getLatestLedger response
+	body := `{"jsonrpc":"2.0","id":1,"result":{"id":"1","protocolVersion":28,"sequence":4590001,"closeTime":"1765689600","headerXdr":"","metadataXdr":""}}`
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	})
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	client := stellar.NewClient(srv.URL, nil)
+	src := ledgerSourceWithClient(client)
+
+	got, err := src.CurrentLedger(ctx)
+	if err != nil {
+		t.Fatalf("CurrentLedger returned unexpected error: %v", err)
+	}
+	want := uint32(4590001)
+	if got != want {
+		t.Errorf("CurrentLedger = %d, want %d", got, want)
+	}
+}
+
+// TestCurrentLedger_ErrorViaBadURL tests the error path of CurrentLedger
+// by using a *stellar.Client with a URL that will not resolve, causing
+// GetLatestLedger to fail. The error is wrapped and should be matchable
+// with errors.Is.
+func TestCurrentLedger_ErrorViaBadURL(t *testing.T) {
+	ctx := context.Background()
+
+	client := stellar.NewClient("https://invalid-host-that-does-not-exist.example.com:1", nil)
+	src := ledgerSourceWithClient(client)
+
+	got, err := src.CurrentLedger(ctx)
+	if err == nil {
+		t.Fatal("CurrentLedger returned nil error, want error on failed RPC call")
+	}
+	// The error should not be nil; verify it's some kind of RPC/error error.
+	// Match with errors.Is where the package defines sentinel errors.
+	t.Logf("CurrentLedger error = %v (type: %T)", err, err)
+	if got != 0 {
+		t.Errorf("CurrentLedger = %d, want 0 (on error)", got)
+	}
+}
+
+// TestCurrentLedger_WithCancellation tests that CurrentLedger respects
+// context cancellation. When the context is cancelled before GetLatestLedger
+// returns, the error should be context.Canceled.
+func TestCurrentLedger_WithCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // Cancel immediately
+
+	client := stellar.NewClient("https://soroban-testnet.stellar.org", nil)
+	src := ledgerSourceWithClient(client)
+
+	got, err := src.CurrentLedger(ctx)
+	if err == nil {
+		t.Fatal("CurrentLedger returned nil error with cancelled context")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("CurrentLedger error = %v, want context.Canceled, got %v", err, err)
+	}
+	if got != 0 {
+		t.Errorf("CurrentLedger = %d, want 0 (on cancelled context)", got)
+	}
+}
 
 // setSmokeTestEnv sets a complete, valid environment for run() using
 // t.Setenv (automatically restored when the test ends), pointed at the
@@ -42,15 +125,6 @@ func setSmokeTestEnv(t *testing.T) {
 	for k, v := range env {
 		t.Setenv(k, v)
 	}
-}
-
-func pingPostgresOrSkip(t *testing.T) {
-	t.Helper()
-	conn, err := net.DialTimeout("tcp", "localhost:5433", 3*time.Second)
-	if err != nil {
-		t.Skipf("skipping: cannot reach local postgres (is `docker compose up -d` running?): %v", err)
-	}
-	conn.Close()
 }
 
 // TestRun_StartsAndStaysUpUntilCancelled is the smoke test: run() against
@@ -99,4 +173,13 @@ func TestRun_StartsAndStaysUpUntilCancelled(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("run() did not return within 5s of its context being cancelled")
 	}
+}
+
+func pingPostgresOrSkip(t *testing.T) {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", "localhost:5433", 3*time.Second)
+	if err != nil {
+		t.Skipf("skipping: cannot reach local postgres (is `docker compose up -d` running?): %v", err)
+	}
+	conn.Close()
 }

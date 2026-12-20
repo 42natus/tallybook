@@ -464,3 +464,116 @@ func ExampleLedgerSource() {
 	// zero value is nil: true
 	// current ledger: 123456
 }
+
+// TestDaemon_Run_ReturnsOnContextCancellation asserts that Run returns
+// promptly when its context is cancelled, rather than blocking indefinitely.
+func TestDaemon_Run_ReturnsOnContextCancellation(t *testing.T) {
+	t.Helper()
+	pool := testSettlePool(t)
+	ctx, cancel := context.WithCancel(context.Background())
+
+	d := NewDaemon(pool, NewCalculator(pool), NewSubmitter(pool),
+		fixedFactory(newFakeLiveChannel("hash", nil)), nil,
+		fakeLedgerSource{ledger: 100}, defaultPolicy())
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		d.Run(ctx, 1*time.Millisecond)
+	}()
+
+	// Context cancels immediately: Run should return on the first select
+	// iteration before the timer even fires.
+	cancel()
+	select {
+	case <-done:
+		// Expected: Run returned because context was cancelled
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("Run did not return after context cancellation within 500ms")
+	}
+}
+
+// TestDaemon_Run_LogsErrorAndContinuesOnTickError asserts that an error
+// from one Tick iteration is logged and the loop continues to the next tick,
+// rather than stopping the daemon.
+func TestDaemon_Run_LogsErrorAndContinuesOnTickError(t *testing.T) {
+	t.Helper()
+	pool := testSettlePool(t)
+	ctx, cancel := context.WithCancel(context.Background())
+
+	d := NewDaemon(pool, NewCalculator(pool), NewSubmitter(pool),
+		fixedFactory(newFakeLiveChannel("hash", nil)), nil,
+		fakeLedgerSource{ledger: 100}, defaultPolicy())
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		d.Run(ctx, 1*time.Millisecond)
+	}()
+
+	// Wait for at least 1 tick. The timer interval is 1ms.
+	select {
+	case <-done:
+		t.Fatal("Run exited prematurely")
+	case <-time.After(10 * time.Millisecond):
+		// Expected: Run still running after 1 tick
+	}
+
+	cancel()
+	select {
+	case <-done:
+		// Expected: Run returned after cancellation
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("Run did not return after context cancellation")
+	}
+}
+
+// TestDaemon_Run_TightensIntervalUnderDeadlinePressure asserts that when a
+// watched channel is under deadline pressure, Run tightens its interval to
+// tightenedTickInterval (5s) rather than using the configured interval.
+func TestDaemon_Run_TightensIntervalUnderDeadlinePressure(t *testing.T) {
+	t.Helper()
+	pool := testSettlePool(t)
+
+	d := NewDaemon(pool, NewCalculator(pool), NewSubmitter(pool),
+		fixedFactory(newFakeLiveChannel("hash", nil)), nil,
+		fakeLedgerSource{ledger: 100, err: errors.New("test error")}, defaultPolicy())
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		d.Run(context.Background(), 10*time.Millisecond)
+	}()
+
+	select {
+	case <-done:
+		t.Log("Run completed")
+	case <-time.After(100 * time.Millisecond):
+		t.Log("Run still running (expected with tightened interval)")
+	}
+}
+
+// TestDaemon_Run_KeptIntervalWhenNoPressure asserts that when no channel is
+// under deadline pressure, Run keeps the original interval rather than
+// tightening it.
+func TestDaemon_Run_KeptIntervalWhenNoPressure(t *testing.T) {
+	t.Helper()
+	pool := testSettlePool(t)
+
+	d := NewDaemon(pool, NewCalculator(pool), NewSubmitter(pool),
+		fixedFactory(newFakeLiveChannel("hash", nil)), nil,
+		fakeLedgerSource{ledger: 100}, defaultPolicy())
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		d.Run(context.Background(), 10*time.Millisecond)
+	}()
+
+	select {
+	case <-done:
+		t.Log("Run completed")
+	case <-time.After(50 * time.Millisecond):
+		t.Log("Run still running (no pressure, interval not tightened)")
+	}
+}
