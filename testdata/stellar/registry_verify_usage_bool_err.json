@@ -1,0 +1,15 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "transactionData": "AAAA",
+    "results": [
+      {
+        "auth": [],
+        "xdr": "AAAAAwAAAAE="
+      }
+    ],
+    "minResourceFee": "13860",
+    "latestLedger": 4612538
+  }
+}
