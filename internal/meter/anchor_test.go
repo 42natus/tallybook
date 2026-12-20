@@ -656,25 +656,63 @@ func ExampleAnchorer_BilledAmount() {
 	fmt.Println("amount billed:", billed, "amount settled:", settled)
 }
 
-// ExampleAnchorer_UnresolvedAttempts shows the restart step that comes
-// first, before any period is anchored again: list every period whose
-// anchor attempt is still 'submitting', then hand each one to
-// ReconcileAnchoring. §6's ordering rule 3 is why the order matters — an
-// attempt that actually landed must not be retried into a second
-// statement, and one that did not must not block a fresh attempt
-// forever. The IDs come back distinct and in ascending order, and an
-// empty slice with a nil error means there is nothing to reconcile. This
-// is the loop internal/anchor's Driver.ReconcileUnresolved runs.
-//
-// The pool and StatementReader are the package's own test stubs: an
-// empty fakeStatementReader stands in for statement_registry. There is no
-// // Output: line on purpose: UnresolvedAttempts is a single query against
-// the anchor_attempts table, so its result is whatever Postgres holds,
-// and an example cannot set that up without a live database. Without an
-// Output line `go test` compiles the example but does not run it, so the
-// zero-value pool is never dialed. It is here to pin the call shape: a
-// signature change breaks the build. The behaviour is covered by the
-// reconcile tests in anchor_idempotency_test.go.
+func TestBilledAmount_HappyPath(t *testing.T) {
+	pool := testMeterPool(t)
+	periodID := insertClosedPeriod(t, pool, "x402", 1, 1000, 1999)
+	insertAnchorTestRequest(t, pool, periodID, 1, 3, 1000, 1, 1500)
+	insertAnchorTestRequest(t, pool, periodID, 2, 5, 2000, 1, 1600)
+
+	a := NewAnchorer(pool)
+
+	got, err := a.BilledAmount(context.Background(), periodID)
+	if err != nil {
+		t.Fatalf("BilledAmount returned unexpected error: %v", err)
+	}
+	want := big.NewInt(3000)
+	if got.Cmp(want) != 0 {
+		t.Errorf("BilledAmount = %s, want %s", got, want)
+	}
+}
+
+func TestBilledAmount_PeriodNotFound(t *testing.T) {
+	t.Run("when period does not exist", func(t *testing.T) {
+		pool := testMeterPool(t)
+
+		a := NewAnchorer(pool)
+
+		got, err := a.BilledAmount(context.Background(), 999999)
+		if err == nil {
+			t.Fatal("BilledAmount returned nil error, want error for missing period")
+		}
+		if !errors.Is(err, fmt.Errorf("meter: anchor: period %d not found", 999999)) {
+			t.Errorf("BilledAmount error = %v, want period not found", err)
+		}
+		if got != nil {
+			t.Errorf("BilledAmount = %v, want nil on error", got)
+		}
+	})
+}
+
+func TestBilledAmount_EmptyPeriod(t *testing.T) {
+	t.Run("when period has no requests", func(t *testing.T) {
+		pool := testMeterPool(t)
+		periodID := insertClosedPeriod(t, pool, "x402", 1, 1000, 1999) // no requests
+
+		a := NewAnchorer(pool)
+
+		got, err := a.BilledAmount(context.Background(), periodID)
+		if err != nil {
+			t.Fatalf("BilledAmount returned unexpected error: %v", err)
+		}
+		if !errors.Is(err, ErrPeriodEmpty) {
+			t.Errorf("BilledAmount error = %v, want ErrPeriodEmpty, got %v", err, ErrPeriodEmpty)
+		}
+		if got != nil {
+			t.Errorf("BilledAmount = %v, want nil on ErrPeriodEmpty", got)
+		}
+	})
+}
+
 func ExampleAnchorer_UnresolvedAttempts() {
 	a := NewAnchorer(&pgxpool.Pool{})
 	statements := &fakeStatementReader{statements: map[uint64]*stellar.Statement{}}
