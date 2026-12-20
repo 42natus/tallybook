@@ -3,11 +3,32 @@ package meter
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+func TestDerefOrEmpty(t *testing.T) {
+	value := "channel-address"
+	tests := []struct {
+		name string
+		in   *string
+		want string
+	}{
+		{name: "nil", want: ""},
+		{name: "value", in: &value, want: value},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := derefOrEmpty(tt.in); got != tt.want {
+				t.Errorf("derefOrEmpty(%v) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
 
 type fakeCatalogSource struct {
 	catalogs map[string]*Catalog
@@ -23,6 +44,12 @@ func (f *fakeCatalogSource) CatalogFor(_ context.Context, operator string) (*Cat
 		return nil, errors.New("fakeCatalogSource: no catalog configured for " + operator)
 	}
 	return c, nil
+}
+
+type catalogSourceFunc func(context.Context, string) (*Catalog, error)
+
+func (f catalogSourceFunc) CatalogFor(ctx context.Context, operator string) (*Catalog, error) {
+	return f(ctx, operator)
 }
 
 // insertOpenPeriodWithCreatedAt inserts an open periods row backdated to
@@ -246,5 +273,108 @@ func TestCloseDuePeriods_OneCatalogFailureDoesNotStopOthers(t *testing.T) {
 	statusA, _ := periodStatus(t, pool, periodA)
 	if statusA != "open" {
 		t.Errorf("period A status = %q, want open (its catalog lookup failed, so it must be skipped, not closed)", statusA)
+	}
+}
+
+func TestCloseDuePeriods_ReturnsFindError(t *testing.T) {
+	pool := testMeterPool(t)
+	pool.Close()
+
+	_, err := NewPeriodCloser(pool).CloseDuePeriods(
+		context.Background(),
+		&fakeCatalogSource{},
+		5000,
+		time.Hour,
+	)
+	if err == nil {
+		t.Fatal("CloseDuePeriods returned nil error with a closed database pool")
+	}
+	if !strings.Contains(err.Error(), "meter: find due periods:") {
+		t.Errorf("CloseDuePeriods error = %q, want find-due-periods context", err)
+	}
+}
+
+func TestCloseDuePeriods_SkipsInvalidBoundaries(t *testing.T) {
+	tests := []struct {
+		name          string
+		catalog       func(*testing.T) *Catalog
+		priceVersion  uint32
+		periodStart   uint32
+		currentLedger uint32
+	}{
+		{
+			name: "ledger predates catalog",
+			catalog: func(t *testing.T) *Catalog {
+				return singleVersionCatalog(t)
+			},
+			priceVersion:  1,
+			periodStart:   1000,
+			currentLedger: 999,
+		},
+		{
+			name: "computed boundary precedes period start",
+			catalog: func(t *testing.T) *Catalog {
+				return threeVersionMeterCatalog(t)
+			},
+			priceVersion:  1,
+			periodStart:   3000,
+			currentLedger: 3500,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pool := testMeterPool(t)
+			periodID := insertOpenPeriodWithCreatedAt(
+				t, pool, testScope(), tt.priceVersion, tt.periodStart,
+				time.Now().Add(-2*time.Hour),
+			)
+			catalogs := &fakeCatalogSource{
+				catalogs: map[string]*Catalog{testOperator: tt.catalog(t)},
+			}
+
+			closed, err := NewPeriodCloser(pool).CloseDuePeriods(
+				context.Background(), catalogs, tt.currentLedger, time.Hour,
+			)
+			if err != nil {
+				t.Fatalf("CloseDuePeriods returned unexpected error: %v", err)
+			}
+			if len(closed) != 0 {
+				t.Errorf("CloseDuePeriods closed %+v, want the invalid boundary skipped", closed)
+			}
+			status, _ := periodStatus(t, pool, periodID)
+			if status != "open" {
+				t.Errorf("period status = %q, want open after invalid boundary", status)
+			}
+		})
+	}
+}
+
+func TestCloseDuePeriods_SkipsCloseFailure(t *testing.T) {
+	pool := testMeterPool(t)
+	periodID := insertOpenPeriodWithCreatedAt(
+		t, pool, testScope(), 1, 1000, time.Now().Add(-2*time.Hour),
+	)
+	catalog := singleVersionCatalog(t)
+	catalogs := catalogSourceFunc(func(ctx context.Context, _ string) (*Catalog, error) {
+		if _, err := pool.Exec(ctx,
+			`UPDATE periods SET status = 'closed', period_end = 5000, closed_at = now() WHERE id = $1`,
+			periodID,
+		); err != nil {
+			return nil, err
+		}
+		return catalog, nil
+	})
+
+	closed, err := NewPeriodCloser(pool).CloseDuePeriods(context.Background(), catalogs, 5000, time.Hour)
+	if err != nil {
+		t.Fatalf("CloseDuePeriods returned unexpected error: %v", err)
+	}
+	if len(closed) != 0 {
+		t.Errorf("CloseDuePeriods closed %+v, want the failed close skipped", closed)
+	}
+	status, _ := periodStatus(t, pool, periodID)
+	if status != "closed" {
+		t.Errorf("period status = %q, want the status change from the concurrent close", status)
 	}
 }
