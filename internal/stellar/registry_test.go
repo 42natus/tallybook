@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 
@@ -109,6 +110,138 @@ func TestStatementRegistry_Anchor(t *testing.T) {
 	}
 	if hash == "" {
 		t.Error("hash should not be empty")
+	}
+}
+
+func statementScValFromFields(t *testing.T, fields map[string]xdr.ScVal) xdr.ScVal {
+	t.Helper()
+	keys := make([]string, 0, len(fields))
+	for key := range fields {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+
+	entries := make([]xdr.ScMapEntry, 0, len(keys))
+	for _, key := range keys {
+		entries = append(entries, MapEntry(key, fields[key]))
+	}
+	return ScvMap(entries)
+}
+
+func validStatementScVal(t *testing.T) xdr.ScVal {
+	t.Helper()
+	amountBilled, err := ScvI128(big.NewInt(3000))
+	if err != nil {
+		t.Fatalf("encode amount_billed: %v", err)
+	}
+	amountSettled, err := ScvI128(big.NewInt(2500))
+	if err != nil {
+		t.Fatalf("encode amount_settled: %v", err)
+	}
+	consumer, err := ScvAddress(registryConsumer)
+	if err != nil {
+		t.Fatalf("encode consumer: %v", err)
+	}
+	operator, err := ScvAddress(registryOperator)
+	if err != nil {
+		t.Fatalf("encode operator: %v", err)
+	}
+	token, err := ScvAddress(realRegistryContractID)
+	if err != nil {
+		t.Fatalf("encode token: %v", err)
+	}
+
+	return statementScValFromFields(t, map[string]xdr.ScVal{
+		"amount_billed":      amountBilled,
+		"amount_settled":     amountSettled,
+		"anchored_ledger":    ScvU32(4612502),
+		"channel":            ScvVoid(),
+		"consumer":           consumer,
+		"operator":           operator,
+		"period_end":         ScvU32(4612167),
+		"period_start":       ScvU32(4612165),
+		"price_book_version": ScvU32(1),
+		"protocol":           ScvVec([]xdr.ScVal{ScvSymbol("X402")}),
+		"request_count":      ScvU64(9),
+		"status":             ScvVec([]xdr.ScVal{ScvSymbol("Anchored")}),
+		"token":              token,
+		"usage_root":         ScvBytes(make([]byte, 32)),
+	})
+}
+
+func TestDecodeStatement_ErrorBranches(t *testing.T) {
+	tests := []struct {
+		name  string
+		value func(*testing.T) xdr.ScVal
+	}{
+		{
+			name: "not a map",
+			value: func(_ *testing.T) xdr.ScVal {
+				return ScvU32(1)
+			},
+		},
+		{
+			name: "map with invalid key type",
+			value: func(_ *testing.T) xdr.ScVal {
+				return ScvMap([]xdr.ScMapEntry{{Key: ScvU32(1), Val: ScvU32(1)}})
+			},
+		},
+	}
+
+	fields := []string{
+		"amount_billed", "amount_settled", "anchored_ledger", "channel",
+		"consumer", "operator", "period_end", "period_start",
+		"price_book_version", "protocol", "request_count", "status",
+		"token", "usage_root",
+	}
+	for _, field := range fields {
+		field := field
+		tests = append(tests,
+			struct {
+				name  string
+				value func(*testing.T) xdr.ScVal
+			}{
+				name: "missing " + field,
+				value: func(t *testing.T) xdr.ScVal {
+					values, err := DecodeMap(validStatementScVal(t))
+					if err != nil {
+						t.Fatalf("decode valid statement map: %v", err)
+					}
+					delete(values, field)
+					return statementScValFromFields(t, values)
+				},
+			},
+			struct {
+				name  string
+				value func(*testing.T) xdr.ScVal
+			}{
+				name: "invalid " + field,
+				value: func(t *testing.T) xdr.ScVal {
+					values, err := DecodeMap(validStatementScVal(t))
+					if err != nil {
+						t.Fatalf("decode valid statement map: %v", err)
+					}
+					if field == "usage_root" {
+						values[field] = ScvBytes(make([]byte, 31))
+					} else if field == "anchored_ledger" || field == "period_end" ||
+						field == "period_start" || field == "price_book_version" {
+						values[field] = ScvU64(1)
+					} else {
+						values[field] = ScvU32(1)
+					}
+					return statementScValFromFields(t, values)
+				},
+			},
+		)
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := decodeStatement(tt.value(t))
+			if err == nil {
+				t.Fatal("decodeStatement returned nil error for malformed value")
+			}
+		})
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -520,6 +521,76 @@ func TestDriver_ReconcileUnresolved(t *testing.T) {
 	}
 	if anchored != 1 {
 		t.Errorf("anchored %d periods, want 1", anchored)
+	}
+}
+
+func TestDriver_ReconcileUnresolved_ErrorPaths(t *testing.T) {
+	tests := []struct {
+		name         string
+		setup        func(*testing.T) *Driver
+		wantResolved int
+		wantErrText  string
+	}{
+		{
+			name: "reader is not configured",
+			setup: func(_ *testing.T) *Driver {
+				return &Driver{}
+			},
+		},
+		{
+			name: "unresolved attempt query fails",
+			setup: func(t *testing.T) *Driver {
+				pool := testPool(t)
+				pool.Close()
+				return &Driver{
+					anchorer: meter.NewAnchorer(pool),
+					reader:   &fakeReader{statements: map[uint64]*stellar.Statement{}},
+				}
+			},
+			wantErrText: "find unresolved attempts",
+		},
+		{
+			name: "one failed reconciliation does not stop the pass",
+			setup: func(t *testing.T) *Driver {
+				pool := testPool(t)
+				periodID := insertClosedPeriod(t, pool, "x402", "", 1, 1000, 1999)
+				if _, err := pool.Exec(context.Background(),
+					`INSERT INTO anchor_attempts (period_id, status) VALUES ($1, 'submitting')`, periodID); err != nil {
+					t.Fatalf("insert unresolved attempt: %v", err)
+				}
+				return &Driver{
+					anchorer: meter.NewAnchorer(pool),
+					reader:   &fakeReader{statements: map[uint64]*stellar.Statement{}},
+				}
+			},
+		},
+		{
+			name: "no unresolved attempts",
+			setup: func(t *testing.T) *Driver {
+				pool := testPool(t)
+				return &Driver{
+					anchorer: meter.NewAnchorer(pool),
+					reader:   &fakeReader{statements: map[uint64]*stellar.Statement{}},
+				}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			driver := tt.setup(t)
+			resolved, err := driver.ReconcileUnresolved(context.Background())
+			if resolved != tt.wantResolved {
+				t.Errorf("resolved = %d, want %d", resolved, tt.wantResolved)
+			}
+			if tt.wantErrText == "" {
+				if err != nil {
+					t.Fatalf("ReconcileUnresolved returned unexpected error: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tt.wantErrText) {
+				t.Fatalf("ReconcileUnresolved error = %v, want it to contain %q", err, tt.wantErrText)
+			}
+		})
 	}
 }
 
