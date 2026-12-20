@@ -602,6 +602,26 @@ func TestConfig_StringRedactsSecret(t *testing.T) {
 	}
 }
 
+func TestConfig_StringNilReceiver(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  *Config
+		want string
+	}{
+		{name: "nil receiver", want: "<nil config>"},
+		{name: "non-nil receiver", cfg: &Config{}, want: "Config{"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.cfg.String()
+			if !strings.HasPrefix(got, tt.want) {
+				t.Errorf("String() = %q, want prefix %q", got, tt.want)
+			}
+		})
+	}
+}
+
 // TestConfig_StringRedactsSecretPath is TestConfig_StringRedactsSecret's
 // counterpart for file mode: the raw TB_OPERATOR_SECRET_PATH value, and
 // the file's contents resolved into OperatorSecret, must both stay out of
