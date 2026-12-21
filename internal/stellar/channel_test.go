@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -252,6 +254,133 @@ func TestChannel_PrepareCommitment(t *testing.T) {
 	}
 	if string(got) != string(commitment) {
 		t.Errorf("PrepareCommitment = %q, want %q", got, commitment)
+	}
+}
+
+func TestChannel_PrepareCommitment_ErrorBranches(t *testing.T) {
+	aboveI128Max := new(big.Int).Add(i128Max, big.NewInt(1))
+
+	tests := []struct {
+		name       string
+		amount     *big.Int
+		setup      func(*testing.T) *Channel
+		wantPrefix string
+		check      func(*testing.T, error)
+	}{
+		{
+			name:   "nil amount",
+			amount: nil,
+			setup: func(_ *testing.T) *Channel {
+				return NewChannel(NewClient("http://127.0.0.1:1", nil), "CB2IEP4SQ2GC5747HFHNMXEYWEULC5Z5TTTLET2QA4CAA5SYCWAXFKAW", "")
+			},
+			wantPrefix: "channel: prepare_commitment: stellar: nil i128 value",
+		},
+		{
+			name:   "amount above i128 range",
+			amount: aboveI128Max,
+			setup: func(_ *testing.T) *Channel {
+				return NewChannel(NewClient("http://127.0.0.1:1", nil), "CB2IEP4SQ2GC5747HFHNMXEYWEULC5Z5TTTLET2QA4CAA5SYCWAXFKAW", "")
+			},
+			wantPrefix: "channel: prepare_commitment: stellar: value ",
+		},
+		{
+			name:   "RPC protocol error",
+			amount: big.NewInt(500),
+			setup: func(t *testing.T) *Channel {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"invalid params"}}`))
+				}))
+				t.Cleanup(srv.Close)
+				return NewChannel(NewClient(srv.URL, nil), "CB2IEP4SQ2GC5747HFHNMXEYWEULC5Z5TTTLET2QA4CAA5SYCWAXFKAW", "")
+			},
+			wantPrefix: "channel: prepare_commitment:",
+			check: func(t *testing.T, err error) {
+				var rpcErr *RPCError
+				if !errors.As(err, &rpcErr) {
+					t.Errorf("error = %v, want *RPCError", err)
+				}
+			},
+		},
+		{
+			name:   "simulation error",
+			amount: big.NewInt(500),
+			setup: func(t *testing.T) *Channel {
+				srv := singleFixtureServer(t, "simulate_transaction_error")
+				return NewChannel(NewClient(srv.URL, nil), "CB2IEP4SQ2GC5747HFHNMXEYWEULC5Z5TTTLET2QA4CAA5SYCWAXFKAW", "")
+			},
+			wantPrefix: "channel: prepare_commitment:",
+			check: func(t *testing.T, err error) {
+				var simErr *ErrSimulationFailed
+				if !errors.As(err, &simErr) {
+					t.Errorf("error = %v, want *ErrSimulationFailed", err)
+				}
+			},
+		},
+		{
+			name:   "simulation with no results",
+			amount: big.NewInt(500),
+			setup: func(t *testing.T) *Channel {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"latestLedger":1000,"minResourceFee":"100","results":[]}}`))
+				}))
+				t.Cleanup(srv.Close)
+				return NewChannel(NewClient(srv.URL, nil), "CB2IEP4SQ2GC5747HFHNMXEYWEULC5Z5TTTLET2QA4CAA5SYCWAXFKAW", "")
+			},
+			wantPrefix: "channel: prepare_commitment: stellar: simulate prepare_commitment: no results",
+		},
+		{
+			name:   "invalid result base64",
+			amount: big.NewInt(500),
+			setup: func(t *testing.T) *Channel {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"latestLedger":1000,"minResourceFee":"100","results":[{"auth":[],"xdr":"not-valid-base64!!"}]}}`))
+				}))
+				t.Cleanup(srv.Close)
+				return NewChannel(NewClient(srv.URL, nil), "CB2IEP4SQ2GC5747HFHNMXEYWEULC5Z5TTTLET2QA4CAA5SYCWAXFKAW", "")
+			},
+			wantPrefix: "channel: prepare_commitment:",
+		},
+		{
+			name:   "wrong result ScVal type",
+			amount: big.NewInt(500),
+			setup: func(t *testing.T) *Channel {
+				xdrVal, err := MarshalScValBase64(ScvU32(42))
+				if err != nil {
+					t.Fatalf("build wrong-type result: %v", err)
+				}
+				srv := simulateResultServer(t, xdrVal)
+				return NewChannel(NewClient(srv.URL, nil), "CB2IEP4SQ2GC5747HFHNMXEYWEULC5Z5TTTLET2QA4CAA5SYCWAXFKAW", "")
+			},
+			wantPrefix: "channel: prepare_commitment: decode result:",
+			check: func(t *testing.T, err error) {
+				var wrongType *ErrWrongScValType
+				if !errors.As(err, &wrongType) {
+					t.Errorf("error = %v, want *ErrWrongScValType", err)
+				}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			channel := tt.setup(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+
+			got, err := channel.PrepareCommitment(ctx, tt.amount)
+			if err == nil {
+				t.Fatalf("PrepareCommitment returned bytes %x and nil error, want error", got)
+			}
+			if !strings.Contains(err.Error(), tt.wantPrefix) {
+				t.Errorf("error = %q, want prefix/substring %q", err, tt.wantPrefix)
+			}
+			if tt.check != nil {
+				tt.check(t, err)
+			}
+		})
 	}
 }
 

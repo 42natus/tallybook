@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stellar/go-stellar-sdk/keypair"
 	"github.com/stellar/go-stellar-sdk/xdr"
@@ -298,6 +299,78 @@ func ExampleStatementRegistry_Anchor() {
 	// Output:
 	// seq=3
 	// tx=83806937259d185c694da8e4efd7d8e7e859c8df235f8f77895f244c999068d3
+}
+
+// ExampleStatementRegistry_GetStatement shows the read call for one
+// statement. It replays the existing recorded get_statement fixture, and
+// intentionally has no // Output: assertion because go test should only
+// compile this example and must not require a live Soroban endpoint.
+func ExampleStatementRegistry_GetStatement() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	handler, err := sequencedFixtureHandler(map[string][]string{
+		"simulateTransaction": {"registry_get_statement"},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	registry := NewStatementRegistry(NewClient(srv.URL, nil), realRegistryContractID, "")
+	_, _ = registry.GetStatement(ctx, registryOperator, 3)
+}
+
+// ExampleStatementRegistry_ListStatements shows the read call for every
+// statement the consumer has against the operator. It replays the existing
+// recorded list_statements fixture, and intentionally has no // Output:
+// assertion because go test should only compile this example and must not
+// require a live Soroban endpoint.
+func ExampleStatementRegistry_ListStatements() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	handler, err := sequencedFixtureHandler(map[string][]string{
+		"simulateTransaction": {"registry_list_statements"},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	registry := NewStatementRegistry(NewClient(srv.URL, nil), realRegistryContractID, "")
+	_, _ = registry.ListStatements(ctx, registryOperator, registryConsumer)
+}
+
+// ExampleStatementRegistry_OpenDispute shows the call shape for opening a
+// dispute as the consumer. It replays the existing recorded OpenDispute
+// fixtures and intentionally has no // Output: assertion because go test
+// should only compile this example and must not submit a live transaction.
+func ExampleStatementRegistry_OpenDispute() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	handler, err := sequencedFixtureHandler(map[string][]string{
+		"getLedgerEntries":    {"registry_open_dispute_getledgerentries"},
+		"simulateTransaction": {"registry_open_dispute_simulate"},
+		"sendTransaction":     {"registry_open_dispute_send"},
+		"getTransaction":      {"registry_open_dispute_gettransaction"},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	consumerSigner, err := keypair.ParseFull(registryConsumerSeed)
+	if err != nil {
+		log.Fatal(err)
+	}
+	registry := NewStatementRegistry(NewClient(srv.URL, nil), realRegistryContractID, "Test SDF Network ; September 2015")
+	reasonHash := sha256.Sum256([]byte("example dispute reason"))
+	_, _ = registry.OpenDispute(ctx, consumerSigner, registryOperator, 3, reasonHash)
 }
 
 func TestStatementRegistry_GetStatement(t *testing.T) {
