@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stellar/go-stellar-sdk/keypair"
 	"github.com/stellar/go-stellar-sdk/strkey"
@@ -235,6 +237,28 @@ func ExampleNewPriceBook() {
 	// CB2IEP4SQ2GC5747HFHNMXEYWEULC5Z5TTTLET2QA4CAA5SYCWAXFKAW
 	// Test SDF Network ; September 2015
 	// true
+}
+
+// ExamplePriceBook_Latest shows how to read an operator's current price book
+// version. It replays the recorded testnet latest response through a local
+// fixture server, so it opens no real network or database connection. The
+// example intentionally has no // Output: assertion because go test should
+// only compile this example and must not require a live Soroban endpoint.
+func ExamplePriceBook_Latest() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	handler, err := sequencedFixtureHandler(map[string][]string{
+		"simulateTransaction": {"pricebook_latest"},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	pb := NewPriceBook(NewClient(srv.URL, nil), realPriceBookContractID, "")
+	_, _ = pb.Latest(ctx, realOperator)
 }
 
 func ExamplePriceBook() {
