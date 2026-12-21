@@ -373,6 +373,36 @@ func ExampleStatementRegistry_OpenDispute() {
 	_, _ = registry.OpenDispute(ctx, consumerSigner, registryOperator, 3, reasonHash)
 }
 
+// ExampleStatementRegistry_ExtendStatementTTL shows the call shape for
+// extending an anchored statement's storage TTL as the operator. It replays
+// the existing recorded Anchor fixtures through a local fixture server, so it
+// opens no real network or database connection, and intentionally has no
+// // Output: assertion because go test should only compile this example and
+// must not submit a live transaction.
+func ExampleStatementRegistry_ExtendStatementTTL() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	handler, err := sequencedFixtureHandler(map[string][]string{
+		"getLedgerEntries":    {"registry_anchor_getledgerentries"},
+		"simulateTransaction": {"registry_anchor_simulate"},
+		"sendTransaction":     {"registry_anchor_send"},
+		"getTransaction":      {"registry_anchor_gettransaction"},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	operator, err := keypair.ParseFull(registryOperatorSeed)
+	if err != nil {
+		log.Fatal(err)
+	}
+	registry := NewStatementRegistry(NewClient(srv.URL, nil), realRegistryContractID, "Test SDF Network ; September 2015")
+	_, _ = registry.ExtendStatementTTL(ctx, operator, 3, 535680)
+}
+
 func TestStatementRegistry_GetStatement(t *testing.T) {
 	srv := singleFixtureServer(t, "registry_get_statement")
 	registry := NewStatementRegistry(NewClient(srv.URL, nil), realRegistryContractID, "")
