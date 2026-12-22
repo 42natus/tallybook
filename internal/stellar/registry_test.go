@@ -344,6 +344,37 @@ func ExampleStatementRegistry_ListStatements() {
 	_, _ = registry.ListStatements(ctx, registryOperator, registryConsumer)
 }
 
+// ExampleStatementRegistry_GetDispute reads the dispute opened against one
+// statement. ResolvedLedger is nil until the dispute is resolved, so it is
+// checked before use. It replays the recorded get_dispute fixture. No
+// // Output: is asserted, deliberately: go test then only compiles this
+// example, which is enough to break the build if the signature changes,
+// while ExampleDispute asserts the decoded fields.
+func ExampleStatementRegistry_GetDispute() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	handler, err := sequencedFixtureHandler(map[string][]string{
+		"simulateTransaction": {"registry_get_dispute"},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	registry := NewStatementRegistry(NewClient(srv.URL, nil), realRegistryContractID, "Test SDF Network ; September 2015")
+	dispute, err := registry.GetDispute(ctx, registryOperator, 3)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if dispute.ResolvedLedger == nil {
+		fmt.Println("open since ledger", dispute.OpenedLedger)
+		return
+	}
+	fmt.Println("resolved at ledger", *dispute.ResolvedLedger)
+}
+
 // ExampleStatementRegistry_OpenDispute shows the call shape for opening a
 // dispute as the consumer. It replays the existing recorded OpenDispute
 // fixtures and intentionally has no // Output: assertion because go test
