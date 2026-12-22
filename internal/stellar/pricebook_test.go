@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stellar/go-stellar-sdk/keypair"
 	"github.com/stellar/go-stellar-sdk/strkey"
@@ -283,4 +285,31 @@ func ExamplePriceBookVersion() {
 	// version: 1
 	// uri: https://pay.example.com/schedule-v1.json
 	// effective_ledger: 5000000
+}
+
+// ExamplePriceBook_VersionAt looks up which price book version applied at a
+// ledger, the question to ask before pricing or anchoring usage observed
+// there. It replays the recorded version_at fixture. No // Output: is
+// asserted, deliberately: go test then only compiles this example, which is
+// enough to break the build if the signature changes, while
+// TestPriceBook_VersionAt asserts the value.
+func ExamplePriceBook_VersionAt() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	handler, err := sequencedFixtureHandler(map[string][]string{
+		"simulateTransaction": {"pricebook_version_at"},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	pb := NewPriceBook(NewClient(srv.URL, nil), realPriceBookContractID, "Test SDF Network ; September 2015")
+	version, err := pb.VersionAt(ctx, realOperator, 4600000)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("version in effect:", version)
 }
