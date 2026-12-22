@@ -189,9 +189,8 @@ func TestPollTransaction(t *testing.T) {
 				if tt.wantErrIs != nil && !errors.Is(err, tt.wantErrIs) {
 					t.Errorf("error = %v, want errors.Is(err, %v)", err, tt.wantErrIs)
 				}
-				// The assertion is deliberately an identity check: the poller must
-				// return the context's own error unwrapped, so errors.Is is too weak.
-				if tt.wantBareCtxErr && err != ctx.Err() { //nolint:errorlint // identity check is the contract
+				//nolint:errorlint // asserts the error is unwrapped, which errors.Is cannot tell.
+				if tt.wantBareCtxErr && err != ctx.Err() {
 					t.Errorf("error = %v, want the context's own error %v returned unwrapped", err, ctx.Err())
 				}
 			})

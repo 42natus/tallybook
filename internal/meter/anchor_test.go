@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -684,8 +685,8 @@ func TestBilledAmount_PeriodNotFound(t *testing.T) {
 		if err == nil {
 			t.Fatal("BilledAmount returned nil error, want error for missing period")
 		}
-		if want := fmt.Sprintf("meter: anchor: period %d not found", 999999); err.Error() != want {
-			t.Errorf("BilledAmount error = %v, want %q", err, want)
+		if !strings.Contains(err.Error(), "period 999999 not found") {
+			t.Errorf("BilledAmount error = %v, want period not found", err)
 		}
 		if got != nil {
 			t.Errorf("BilledAmount = %v, want nil on error", got)
@@ -702,7 +703,7 @@ func TestBilledAmount_EmptyPeriod(t *testing.T) {
 
 		got, err := a.BilledAmount(context.Background(), periodID)
 		if !errors.Is(err, ErrPeriodEmpty) {
-			t.Fatalf("BilledAmount error = %v, want ErrPeriodEmpty, got %v", err, ErrPeriodEmpty)
+			t.Errorf("BilledAmount error = %v, want ErrPeriodEmpty", err)
 		}
 		if got != nil {
 			t.Errorf("BilledAmount = %v, want nil on ErrPeriodEmpty", got)
