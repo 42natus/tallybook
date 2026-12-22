@@ -145,7 +145,7 @@ func TestRun_StartsAndStaysUpUntilCancelled(t *testing.T) {
 	var lastErr error
 	up := false
 	for i := 0; i < 50; i++ {
-		resp, err := http.Get("http://localhost" + "0.0.0.0:9101" + "/healthz")
+		resp, err := http.Get("http://127.0.0.1:8080/healthz")
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
