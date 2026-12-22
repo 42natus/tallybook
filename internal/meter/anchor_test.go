@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -684,7 +685,7 @@ func TestBilledAmount_PeriodNotFound(t *testing.T) {
 		if err == nil {
 			t.Fatal("BilledAmount returned nil error, want error for missing period")
 		}
-		if !errors.Is(err, fmt.Errorf("meter: anchor: period %d not found", 999999)) {
+		if !strings.Contains(err.Error(), "period 999999 not found") {
 			t.Errorf("BilledAmount error = %v, want period not found", err)
 		}
 		if got != nil {
@@ -701,11 +702,8 @@ func TestBilledAmount_EmptyPeriod(t *testing.T) {
 		a := NewAnchorer(pool)
 
 		got, err := a.BilledAmount(context.Background(), periodID)
-		if err != nil {
-			t.Fatalf("BilledAmount returned unexpected error: %v", err)
-		}
 		if !errors.Is(err, ErrPeriodEmpty) {
-			t.Errorf("BilledAmount error = %v, want ErrPeriodEmpty, got %v", err, ErrPeriodEmpty)
+			t.Errorf("BilledAmount error = %v, want ErrPeriodEmpty", err)
 		}
 		if got != nil {
 			t.Errorf("BilledAmount = %v, want nil on ErrPeriodEmpty", got)
