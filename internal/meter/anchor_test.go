@@ -684,8 +684,8 @@ func TestBilledAmount_PeriodNotFound(t *testing.T) {
 		if err == nil {
 			t.Fatal("BilledAmount returned nil error, want error for missing period")
 		}
-		if !errors.Is(err, fmt.Errorf("meter: anchor: period %d not found", 999999)) {
-			t.Errorf("BilledAmount error = %v, want period not found", err)
+		if want := fmt.Sprintf("meter: anchor: period %d not found", 999999); err.Error() != want {
+			t.Errorf("BilledAmount error = %v, want %q", err, want)
 		}
 		if got != nil {
 			t.Errorf("BilledAmount = %v, want nil on error", got)
@@ -701,11 +701,8 @@ func TestBilledAmount_EmptyPeriod(t *testing.T) {
 		a := NewAnchorer(pool)
 
 		got, err := a.BilledAmount(context.Background(), periodID)
-		if err != nil {
-			t.Fatalf("BilledAmount returned unexpected error: %v", err)
-		}
 		if !errors.Is(err, ErrPeriodEmpty) {
-			t.Errorf("BilledAmount error = %v, want ErrPeriodEmpty, got %v", err, ErrPeriodEmpty)
+			t.Fatalf("BilledAmount error = %v, want ErrPeriodEmpty, got %v", err, ErrPeriodEmpty)
 		}
 		if got != nil {
 			t.Errorf("BilledAmount = %v, want nil on ErrPeriodEmpty", got)
