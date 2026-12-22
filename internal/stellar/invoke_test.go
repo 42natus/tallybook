@@ -3,6 +3,7 @@ package stellar
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
 	"log"
@@ -393,4 +394,67 @@ func ExampleSimulateCall() {
 		log.Fatal(err)
 	}
 	fmt.Println("latest version:", version)
+}
+
+// ExampleInvokeAndSubmit performs a single-party contract write: price_book's
+// publish, where the signer is both the transaction source and the operator
+// whose authorization the contract requires. A call that also needs a second
+// party's authorization, such as resolve_dispute, uses
+// InvokeAndSubmitWithAuth instead. The returned value is decoded from the
+// settled transaction's own result metadata, not from what simulation
+// predicted, so it is the value that actually landed on chain. It replays
+// the recorded responses of a real testnet publish (account lookup,
+// simulate, send, poll), so no real network connection is opened. No
+// // Output: is asserted, deliberately: go test then only compiles this
+// example, which is enough to break the build if the signature changes,
+// while TestPriceBook_Publish asserts the same flow's version and
+// transaction hash.
+func ExampleInvokeAndSubmit() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	handler, err := sequencedFixtureHandler(map[string][]string{
+		"getLedgerEntries":    {"pricebook_publish_01_getledgerentries_account"},
+		"simulateTransaction": {"pricebook_publish_02_simulate"},
+		"sendTransaction":     {"pricebook_publish_03_send"},
+		"getTransaction":      {"pricebook_publish_04_gettransaction_success"},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	// The same disposable testnet signer TestPriceBook_Publish uses.
+	signer, err := keypair.ParseFull("SBE7WEPVPEWTUGU2BV5UKXMATWS5P47HZQQ3VPCVCHMXK37UMS63DUFU")
+	if err != nil {
+		log.Fatal(err)
+	}
+	operator, err := ScvAddress(signer.Address())
+	if err != nil {
+		log.Fatal(err)
+	}
+	scheduleHash := sha256.Sum256([]byte("example price schedule"))
+	args := []xdr.ScVal{
+		operator,
+		ScvBytes(scheduleHash[:]),
+		ScvString("https://example.com/schedule.json"),
+		ScvU32(4750000),
+	}
+
+	result, tx, err := InvokeAndSubmit(ctx, NewClient(srv.URL, nil), "Test SDF Network ; September 2015", signer, realPriceBookContractID, "publish", args)
+	if err != nil {
+		// tx is set on every failure after the node answered
+		// sendTransaction (refused at submission, failed on chain, or a
+		// return value that would not decode), so a caller can log the
+		// hash it needs to investigate. It is empty only when nothing was
+		// submitted.
+		log.Fatal(err)
+	}
+	version, err := DecodeU32(result)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("published version:", version)
+	fmt.Println("transaction:", tx)
 }
