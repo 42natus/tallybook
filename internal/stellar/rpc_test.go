@@ -1243,3 +1243,48 @@ func ExampleRestorePreamble() {
 	// Output:
 	// 50000
 }
+
+// ExampleClient_SimulateTransaction runs a trial invocation and reads back
+// its predicted return value and fee. A simulation that ran but failed (the
+// contract call would trap) is not a JSON-RPC error: SimulateTransaction
+// returns a nil error and sets result.Error, so a caller checks both, in
+// that order, before trusting Results or MinResourceFee. It replays the
+// recorded testdata/stellar/simulate_transaction_success.json, so no real
+// network connection is opened. No // Output: is asserted, deliberately: go
+// test then only compiles this example, which is enough to break the build
+// if the signature changes, while TestClient_SimulateTransaction_Success
+// asserts the decoded fields.
+func ExampleClient_SimulateTransaction() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	handler, err := sequencedFixtureHandler(map[string][]string{
+		"simulateTransaction": {"simulate_transaction_success"},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	// envelopeXDR stands in for a base64 TransactionEnvelope carrying a
+	// single invokeHostFunction operation, which is the only shape the
+	// node accepts. SimulateCall and InvokeAndSubmit build one from a
+	// contract ID, function name and arguments.
+	const envelopeXDR = "AAAA"
+
+	client := NewClient(srv.URL, nil)
+	result, err := client.SimulateTransaction(ctx, SimulateTransactionParams{Transaction: envelopeXDR})
+	if err != nil {
+		// The call itself could not run: transport failure, timeout, or a
+		// JSON-RPC error such as an envelope the node cannot decode.
+		log.Fatal(err)
+	}
+	if result.Error != "" {
+		// The call ran and the contract refused it. Nothing below is set.
+		log.Fatal(&ErrSimulationFailed{Message: result.Error})
+	}
+	fmt.Println("min resource fee:", result.MinResourceFee)
+	fmt.Println("return value xdr:", result.Results[0].XDR)
+}
+
