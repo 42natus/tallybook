@@ -14,24 +14,6 @@ import (
 	"github.com/Tallybook-Org/tallybook/internal/stellar"
 )
 
-// fakeCurrentLedgerResult is a minimal stand-in for
-// stellar.GetLatestLedgerResult, only exposing the Sequence field
-// that CurrentLedger returns.
-type fakeCurrentLedgerResult struct {
-	Sequence uint32
-}
-
-// fakeClient is a test double that implements GetLatestLedger,
-// returning a result with a Sequence field and optionally an error.
-type fakeClient struct {
-	ledger uint32
-	err    error
-}
-
-func (f fakeClient) GetLatestLedger(_ context.Context) (*fakeCurrentLedgerResult, error) {
-	return &fakeCurrentLedgerResult{Sequence: f.ledger}, f.err
-}
-
 // ledgerSourceWithClient creates a ledgerSource for testing CurrentLedger.
 // We use a real *stellar.Client with an httptest.NewServer fixture
 // so that GetLatestLedger succeeds without a live node.
