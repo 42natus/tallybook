@@ -1288,3 +1288,44 @@ func ExampleClient_SimulateTransaction() {
 	fmt.Println("return value xdr:", result.Results[0].XDR)
 }
 
+// ExampleClient_SendTransaction submits a signed envelope and reads the
+// node's answer. A PENDING status means only that the node queued the
+// transaction for inclusion, not that it landed: the caller polls
+// GetTransaction with the returned hash to learn the outcome, which is what
+// InvokeAndSubmit does after its own SendTransaction call. It replays the
+// recorded testdata/stellar/send_transaction_pending.json, so no real
+// network connection is opened. No // Output: is asserted, deliberately: go
+// test then only compiles this example, which is enough to break the build
+// if the signature changes, while TestClient_SendTransaction_Pending asserts
+// the status and hash.
+func ExampleClient_SendTransaction() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	handler, err := sequencedFixtureHandler(map[string][]string{
+		"sendTransaction": {"send_transaction_pending"},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	// signedEnvelopeXDR stands in for a base64 TransactionEnvelope that
+	// already carries its signatures. SendTransaction submits it verbatim
+	// and signs nothing itself.
+	const signedEnvelopeXDR = "AAAA"
+
+	client := NewClient(srv.URL, nil)
+	result, err := client.SendTransaction(ctx, signedEnvelopeXDR)
+	if err != nil {
+		// A malformed envelope is a JSON-RPC error and arrives here, with
+		// a nil result, rather than as an ERROR status.
+		log.Fatal(err)
+	}
+	if result.Status == SendTransactionStatusError {
+		log.Fatal("rejected: ", result.ErrorResultXDR)
+	}
+	fmt.Println("status:", result.Status)
+	fmt.Println("poll this hash:", result.Hash)
+}
