@@ -2,9 +2,14 @@ package stellar
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
+	"fmt"
+	"log"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stellar/go-stellar-sdk/keypair"
 	"github.com/stellar/go-stellar-sdk/xdr"
@@ -353,4 +358,39 @@ func TestAuthCredentialsAddressKey_DistinguishesAddresses(t *testing.T) {
 	if v2Key != firstKey {
 		t.Error("Address and AddressV2 for the same address produced different keys")
 	}
+}
+
+// ExampleSimulateCall reads an operator's latest price book version through
+// the generic call underneath the typed bindings. The source account is
+// arbitrary because a simulated read never touches its state. It replays the
+// recorded latest fixture. No // Output: is asserted, deliberately: go test
+// then only compiles this example, which is enough to break the build if the
+// signature changes, while TestPriceBook_Latest asserts the value this call
+// returns.
+func ExampleSimulateCall() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	handler, err := sequencedFixtureHandler(map[string][]string{
+		"simulateTransaction": {"pricebook_latest"},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	operator, err := ScvAddress(realOperator)
+	if err != nil {
+		log.Fatal(err)
+	}
+	result, err := SimulateCall(ctx, NewClient(srv.URL, nil), readOnlySourceAccount, realPriceBookContractID, "latest", []xdr.ScVal{operator})
+	if err != nil {
+		log.Fatal(err)
+	}
+	version, err := DecodeU32(result)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("latest version:", version)
 }
