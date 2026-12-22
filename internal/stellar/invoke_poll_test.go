@@ -189,6 +189,7 @@ func TestPollTransaction(t *testing.T) {
 				if tt.wantErrIs != nil && !errors.Is(err, tt.wantErrIs) {
 					t.Errorf("error = %v, want errors.Is(err, %v)", err, tt.wantErrIs)
 				}
+				//nolint:errorlint // asserts the error is unwrapped, which errors.Is cannot tell.
 				if tt.wantBareCtxErr && err != ctx.Err() {
 					t.Errorf("error = %v, want the context's own error %v returned unwrapped", err, ctx.Err())
 				}
