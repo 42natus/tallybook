@@ -98,7 +98,7 @@ func TestCurrentLedger_WithCancellation(t *testing.T) {
 // integration tests use. TB_OPERATOR_SECRET must be a real, parseable
 // ed25519 seed here (unlike a plain config-validation test) — run()
 // itself calls keypair.ParseFull on it.
-func setSmokeTestEnv(t *testing.T) {
+func setSmokeTestEnv(t *testing.T, addr string) {
 	t.Helper()
 	env := map[string]string{
 		"TB_DATABASE_URL":           "postgres://tallybook:tallybook@localhost:5433/tallybook?sslmode=disable",
@@ -116,8 +116,7 @@ func setSmokeTestEnv(t *testing.T) {
 		"TB_MAX_EXPOSURE":          "10000000",
 		"TB_MAX_EXPOSURE_AGE":      "24h",
 		"TB_PERIOD_DURATION":       "720h",
-		"TB_COLLECTOR_ADDR":        ":8080",
-		"TB_SETTLER_METRICS_ADDR":  "0.0.0.0:9101",
+		"TB_COLLECTOR_ADDR":        addr,
 		"TB_LOG_LEVEL":             "info",
 	}
 	for k, v := range env {
@@ -126,15 +125,14 @@ func setSmokeTestEnv(t *testing.T) {
 }
 
 // TestRun_StartsAndStaysUpUntilCancelled is the smoke test: run() against
-// real local Postgres must not exit on its own — the daemon loop and the
-// metrics server both come up, /healthz answers, and everything shuts
-// down cleanly once the context is cancelled, without ever needing a
-// live Soroban RPC round trip (TB_STELLAR_RPC_URL is never actually
-// called at startup — only when the daemon's first tick fires, well
-// after this test has already confirmed liveness).
+// real local Postgres must not exit on its own — it should still be
+// serving /healthz when the test cancels its context, and then shut down
+// cleanly rather than hanging or erroring.
 func TestRun_StartsAndStaysUpUntilCancelled(t *testing.T) {
 	pingPostgresOrSkip(t)
-	setSmokeTestEnv(t)
+
+	const addr = "127.0.0.1:18080"
+	setSmokeTestEnv(t, addr)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
@@ -143,7 +141,7 @@ func TestRun_StartsAndStaysUpUntilCancelled(t *testing.T) {
 	var lastErr error
 	up := false
 	for i := 0; i < 50; i++ {
-		resp, err := http.Get("http://localhost" + "0.0.0.0:9101" + "/healthz")
+		resp, err := http.Get("http://" + addr + "/healthz")
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
