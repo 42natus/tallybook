@@ -116,6 +116,8 @@ func setSmokeTestEnv(t *testing.T, addr string) {
 		"TB_MAX_EXPOSURE":          "10000000",
 		"TB_MAX_EXPOSURE_AGE":      "24h",
 		"TB_PERIOD_DURATION":       "720h",
+		"TB_SETTLER_TICK":          "30s",
+		"TB_INDEXER_START_LEDGER":  "4590000",
 		"TB_COLLECTOR_ADDR":        addr,
 		"TB_LOG_LEVEL":             "info",
 	}
