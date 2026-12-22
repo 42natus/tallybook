@@ -351,3 +351,37 @@ func ExamplePriceBook_Publish() {
 	fmt.Println("published version:", version)
 	fmt.Println("transaction:", tx)
 }
+
+// ExamplePriceBook_GetVersion reads the full published record for one of an
+// operator's price book versions: the schedule hash a collector checks its
+// local schedule against, the URI it was published at, and the ledger it
+// takes effect from. It is a read, so it simulates get_version rather than
+// submitting a transaction and needs no signer. It replays the recorded
+// testdata/stellar/pricebook_get_version.json, so no real network
+// connection is opened. No // Output: is asserted, deliberately: go test
+// then only compiles this example, which is enough to break the build if
+// the signature changes, while TestPriceBook_GetVersion asserts every
+// decoded field.
+func ExamplePriceBook_GetVersion() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	handler, err := sequencedFixtureHandler(map[string][]string{
+		"simulateTransaction": {"pricebook_get_version"},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	pb := NewPriceBook(NewClient(srv.URL, nil), realPriceBookContractID, "Test SDF Network ; September 2015")
+	v, err := pb.GetVersion(ctx, realOperator, 2)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("version:", v.Version)
+	fmt.Println("uri:", v.URI)
+	fmt.Println("effective ledger:", v.EffectiveLedger)
+	fmt.Printf("schedule hash: %x\n", v.ScheduleHash)
+}
