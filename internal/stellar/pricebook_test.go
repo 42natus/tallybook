@@ -2,6 +2,7 @@ package stellar
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -312,4 +313,41 @@ func ExamplePriceBook_VersionAt() {
 		log.Fatal(err)
 	}
 	fmt.Println("version in effect:", version)
+}
+
+// ExamplePriceBook_Publish publishes a price schedule. The signer is both the
+// transaction source and the operator, so no separate operator argument is
+// passed. It replays the recorded responses of a real testnet publish. No
+// // Output: is asserted, deliberately: go test then only compiles this
+// example, which is enough to break the build if the signature changes,
+// while TestPriceBook_Publish asserts the version and transaction hash.
+func ExamplePriceBook_Publish() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	handler, err := sequencedFixtureHandler(map[string][]string{
+		"getLedgerEntries":    {"pricebook_publish_01_getledgerentries_account"},
+		"simulateTransaction": {"pricebook_publish_02_simulate"},
+		"sendTransaction":     {"pricebook_publish_03_send"},
+		"getTransaction":      {"pricebook_publish_04_gettransaction_success"},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	// The same disposable testnet signer TestPriceBook_Publish uses.
+	signer, err := keypair.ParseFull("SBE7WEPVPEWTUGU2BV5UKXMATWS5P47HZQQ3VPCVCHMXK37UMS63DUFU")
+	if err != nil {
+		log.Fatal(err)
+	}
+	pb := NewPriceBook(NewClient(srv.URL, nil), realPriceBookContractID, "Test SDF Network ; September 2015")
+	scheduleHash := sha256.Sum256([]byte("example price schedule"))
+	version, tx, err := pb.Publish(ctx, signer, scheduleHash, "https://example.com/schedule.json", 4750000)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("published version:", version)
+	fmt.Println("transaction:", tx)
 }
